@@ -12538,41 +12538,27 @@ class PythonCore(DeprecatedRouterMembers):
         if not deployments:
             return None
 
-        model_infos: Final = tuple(
-            MappingProxyType(
-                {
-                    **self._core_get_discovered_model_info(
-                        (deployment.get("model_info") or MappingProxyType({})).get("id")
-                    ),
-                    **MappingProxyType(
-                        {
-                            k: v
-                            for k, v in (deployment.get("model_info") or MappingProxyType({})).items()
-                            if v is not None
-                        }
-                    ),
-                }
-            )
-            for deployment in deployments
-        )
+        token_limits: Final = tuple(self._core_listing_token_limits(deployment) for deployment in deployments)
+        input_limits: Final = tuple(limit for limit, _ in token_limits if limit is not None)
+        output_limits: Final = tuple(limit for _, limit in token_limits if limit is not None)
         raw_deployments: Final[tuple[object, ...]] = deployments
         pricing_keys: Final = (deployment_pricing_models(deployment) for deployment in raw_deployments)
         cost_map_keys: Final = tuple(dict.fromkeys(keys[0] for keys in pricing_keys if keys))
         return DeploymentModelListingInfo(
             cost_map_keys=cost_map_keys,
-            max_input_tokens=self._widest_configured_limit(model_infos, "max_input_tokens"),
-            max_output_tokens=self._widest_configured_limit(model_infos, "max_output_tokens"),
+            max_input_tokens=max(input_limits, default=None),
+            max_output_tokens=max(output_limits, default=None),
         )
 
-    @staticmethod
-    def _widest_configured_limit(model_infos: Sequence[Mapping[str, object]], field: str) -> int | None:
-        """The largest usable value of ``field`` across a group's configured model_info blocks."""
-        limits: Final = tuple(
-            limit
-            for limit in (coerce_token_limit(model_info.get(field)) for model_info in model_infos)
-            if limit is not None
+    def _core_listing_token_limits(self, deployment: DeploymentTypedDict) -> tuple[int | None, int | None]:
+        info: Final = deployment.get("model_info") or MappingProxyType({})
+        discovered: Final = self._core_get_discovered_model_info(info.get("id"))
+        input_limit: Final = info.get("max_input_tokens")
+        output_limit: Final = info.get("max_output_tokens")
+        return (
+            coerce_token_limit(discovered.get("max_input_tokens") if input_limit is None else input_limit),
+            coerce_token_limit(discovered.get("max_output_tokens") if output_limit is None else output_limit),
         )
-        return max(limits) if limits else None
 
     def _core_get_configured_token_limits(self, model_name: str) -> "tuple[int | None, int | None]":
         """
@@ -12603,11 +12589,15 @@ class PythonCore(DeprecatedRouterMembers):
 
     def _core_get_configured_mode(self, model_name: str) -> "str | None":
         """Return the mode explicitly configured for a concrete deployment."""
-        deployment: Final = self._core_get_deployment_by_model_group_name(model_group_name=model_name)
-        if deployment is None:
+        with self._deployment_index_lock:
+            indices: Final = self._core_model_name_to_deployment_indices.get(model_name)
+            deployment: Final = self._core_model_list[indices[0]] if indices else None
+        if isinstance(deployment, dict):
+            mode = (deployment.get("model_info") or {}).get("mode")
+        elif isinstance(deployment, Deployment):
+            mode = deployment.model_info.get("mode")
+        else:
             return None
-
-        mode: Final = deployment.model_info.get("mode")
         if isinstance(mode, str) and mode.strip():
             return mode
         return None

@@ -6465,10 +6465,6 @@ class ProxyConfig:
 
         config = self._config_with_resolved_settings(config)
 
-        ## PRINT YAML FOR CONFIRMING IT WORKS
-        printed_yaml: Final = copy.deepcopy(config)
-        printed_yaml.pop("environment_variables", None)
-
         self._initialize_secret_manager_from_raw_config(config=config, config_file_path=config_file_path)
 
         config = self._check_for_os_environ_vars(config=config)
@@ -9755,13 +9751,12 @@ class ProxyConfig:
         config: Final = await self.get_config(config_file_path=user_config_file_path)
         credential_list: Final = self.load_credential_list(config=config)
 
-        ## COMBINED LIST ##
-        combined_list: Final = db_credentials + credential_list
+        desired_names: Final = frozenset(cred.credential_name for cred in db_credentials + credential_list)
 
         ## DELETE ##
         idx_to_delete: Final = []
         for idx, credential in enumerate(litellm.credential_list):
-            if credential.credential_name not in [cred.credential_name for cred in combined_list]:
+            if credential.credential_name not in desired_names:
                 idx_to_delete.append(idx)
         for idx in sorted(idx_to_delete, reverse=True):
             litellm.credential_list.pop(idx)
@@ -17849,6 +17844,45 @@ def _model_info_json_response(data: Sequence[Mapping[str, object]] | Mapping[str
     )
 
 
+_CATALOGUE_ATOMS: Final = frozenset((str, int, float, bool, type(None)))
+
+
+class _NonJsonCatalogueValue(Exception):
+    pass
+
+
+def _copy_catalogue_tree(value: object, memo: dict[int, object]) -> object:
+    cls: Final = type(value)
+    if cls in _CATALOGUE_ATOMS:
+        return value
+    identity: Final = id(value)
+    if identity in memo:
+        return memo[identity]
+    if cls is dict:
+        assert isinstance(value, dict)
+        row: Final[dict[str, object]] = {}  # mutable-ok: register before descending to preserve cycles and aliases
+        memo[identity] = row
+        for key, item in value.items():
+            if type(key) is not str:
+                raise _NonJsonCatalogueValue
+            row[key] = item if type(item) in _CATALOGUE_ATOMS else _copy_catalogue_tree(item, memo)
+        return row
+    if cls is list:
+        assert isinstance(value, list)
+        items: Final[list[object]] = []  # mutable-ok: register before descending to preserve cycles and aliases
+        memo[identity] = items
+        items.extend(item if type(item) in _CATALOGUE_ATOMS else _copy_catalogue_tree(item, memo) for item in value)
+        return items
+    raise _NonJsonCatalogueValue
+
+
+def _catalogue_snapshot(rows: list) -> list:
+    try:
+        return cast(list, _copy_catalogue_tree(rows, {}))
+    except (_NonJsonCatalogueValue, RecursionError):
+        return copy.deepcopy(rows)
+
+
 @router.get(
     "/model/info",
     tags=["model management"],
@@ -18002,8 +18036,8 @@ async def model_info_v1(
     # use internal routing keys (model_name_{team_id}_{uuid}) and were omitted
     # when v1 resolved models only via public model_name strings.
     registry: Final = llm_router.registry()
-    all_models: list[dict] = [dict(deployment) for deployment in copy.deepcopy(registry.all())]
-    alias_models: Final = copy.deepcopy(registry.deployments(source="alias"))
+    all_models: list[dict] = [dict(deployment) for deployment in _catalogue_snapshot(registry.all())]
+    alias_models: Final = _catalogue_snapshot(registry.deployments(source="alias"))
     all_models.extend(alias_models)
 
     all_models = await run_model_listing(partial(expand_wildcard_deployments_for_model_info, all_models, llm_router))

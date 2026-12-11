@@ -1,6 +1,7 @@
 from collections.abc import ItemsView, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Final
 
 from pydantic import BaseModel
@@ -32,6 +33,11 @@ _DEFAULT_SENSITIVE_PATTERNS: Final = frozenset(
 
 def _object_items(data: Mapping[str, object]) -> ItemsView[str, object]:
     return data.items()
+
+
+@lru_cache(maxsize=2048)
+def _key_segments(key: str) -> tuple[str, ...]:
+    return tuple(key.lower().replace("-", "_").split("_"))
 
 
 class SensitiveDataMasker:
@@ -82,20 +88,18 @@ class SensitiveDataMasker:
         if excluded_keys and key in excluded_keys:
             return False
 
-        key_lower: Final = str(key).lower()
         # Split on underscores/hyphens and check if any segment matches the pattern
         # This avoids false positives like "max_tokens" matching "token"
         # but still catches "api_key", "access_token", etc.
-        key_segments: Final = key_lower.replace("-", "_").split("_")
+        key_segments: Final = _key_segments(str(key))
 
         # If any segment matches a non-sensitive override, the key is not sensitive.
         # For example, "input_cost_per_token" contains "token" but also "cost",
         # so it should not be masked — it's a pricing field, not a secret.
-        if any(override in key_segments for override in self.non_sensitive_overrides):
+        if not self.non_sensitive_overrides.isdisjoint(key_segments):
             return False
 
-        result: Final = any(pattern in key_segments for pattern in self.sensitive_patterns)
-        return result
+        return not self.sensitive_patterns.isdisjoint(key_segments)
 
     def _mask_sequence(
         self,

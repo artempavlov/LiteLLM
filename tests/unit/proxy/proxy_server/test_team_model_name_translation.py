@@ -283,7 +283,7 @@ async def test_model_info_v1_restricted_key_filters_deployments(monkeypatch):
     team_row = _team_row()
     global_row = {
         "model_name": "gpt-4",
-        "litellm_params": {"model": "gpt-4"},
+        "litellm_params": {"model": "gpt-4", "api_key": "fixture-provider-key"},
         "model_info": {"id": "global-id-1", "db_model": False},
     }
     router = route_entry_points_to_stubs(MagicMock())
@@ -294,9 +294,6 @@ async def test_model_info_v1_restricted_key_filters_deployments(monkeypatch):
     monkeypatch.setattr(ps, "user_model", None)
     monkeypatch.setattr(ps, "llm_model_list", router.model_list)
     monkeypatch.setattr(ps, "llm_router", router)
-    monkeypatch.setattr(
-        ps, "_enrich_model_info_with_litellm_data", lambda model, **kw: model
-    )
 
     caller = UserAPIKeyAuth(
         user_id="user-1",
@@ -306,7 +303,38 @@ async def test_model_info_v1_restricted_key_filters_deployments(monkeypatch):
     )
     resp = await ps.model_info_v1(user_api_key_dict=caller, litellm_model_id=None)
 
-    assert [m["model_name"] for m in json.loads(resp.body)["data"]] == ["gpt-4"]
+    rows = json.loads(resp.body)["data"]
+    assert [m["model_name"] for m in rows] == ["gpt-4"]
+    assert "api_key" not in rows[0]["litellm_params"]
+    assert global_row["litellm_params"]["api_key"] == "fixture-provider-key"
+
+
+@pytest.mark.asyncio
+async def test_model_info_v1_snapshots_nested_metadata_before_async_listing(monkeypatch):
+    deployment = {
+        "model_name": "gpt-4",
+        "litellm_params": {"model": "gpt-4"},
+        "model_info": {"id": "global-id-1", "nested": {"values": ["before"]}},
+    }
+    router = route_entry_points_to_stubs(MagicMock())
+    router.model_list = [deployment]
+    router.get_model_names.return_value = ["gpt-4"]
+    router.get_model_access_groups.return_value = {}
+
+    async def listing_with_registry_update(work):
+        deployment["model_info"]["nested"]["values"][0] = "after"
+        return work()
+
+    monkeypatch.setattr(ps, "user_model", None)
+    monkeypatch.setattr(ps, "llm_model_list", router.model_list)
+    monkeypatch.setattr(ps, "llm_router", router)
+    monkeypatch.setattr(ps, "prisma_client", None)
+    monkeypatch.setattr(ps, "run_model_listing", listing_with_registry_update)
+
+    response = await ps.model_info_v1(user_api_key_dict=UserAPIKeyAuth())
+
+    assert json.loads(response.body)["data"][0]["model_info"]["nested"] == {"values": ["before"]}
+    assert deployment["model_info"]["nested"] == {"values": ["after"]}
 
 
 def _other_team_row() -> dict:
