@@ -7732,7 +7732,7 @@ class ProxyConfig:
           went missing. None when no reconcile ran and that set is therefore unknown.
         """
         global user_config_file_path, llm_router
-        combined_id_list: Final = []
+        combined_ids: Final[set[str]] = set()
 
         ## BASE CASES ##
         if llm_router is None:
@@ -7746,7 +7746,7 @@ class ProxyConfig:
         for m in db_models:
             model_info = self.get_model_info_with_id(model=m)
             if model_info.id is not None:
-                combined_id_list.append(model_info.id)
+                combined_ids.add(model_info.id)
 
         ## CONFIG MODELS ##
         try:
@@ -7776,11 +7776,11 @@ class ProxyConfig:
                     )
                 else:
                     model_id = str(model_id)
-                combined_id_list.append(model_id)  # ADD CONFIG MODEL TO COMBINED LIST
+                combined_ids.add(model_id)
 
         registry: Final = llm_router.registry()
         router_model_ids: Final = registry.names(kind="ids")
-        # Check for model IDs in llm_router not present in combined_id_list and delete them
+        # Delete router deployments that are no longer desired.
 
         kept_config_ids: Final[frozenset[str]] = (
             frozenset(
@@ -7799,9 +7799,9 @@ class ProxyConfig:
             )
 
         for model_id in router_model_ids:
-            if model_id not in combined_id_list and model_id not in kept_config_ids:
+            if model_id not in combined_ids and model_id not in kept_config_ids:
                 llm_router.apply(ChangeSet(delete=[model_id]))
-        return frozenset(combined_id_list) | kept_config_ids
+        return frozenset(combined_ids) | kept_config_ids
 
     def _resolve_db_litellm_param(self, key: str, value: object) -> object:
         if not isinstance(value, str):
